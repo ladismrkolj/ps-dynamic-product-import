@@ -49,6 +49,11 @@ class ProductImporter
             $written[] = $key;
             return true;
         };
+        $translatable = ['name', 'description', 'description_short', 'available_now', 'available_later', 'delivery_in_stock', 'delivery_out_stock', 'meta_title', 'meta_description'];
+        $previousDefault = [];
+        foreach ($translatable as $property) {
+            $previousDefault[$property] = is_array($product->$property) && isset($product->$property[$idLangDefault]) ? (string) $product->$property[$idLangDefault] : null;
+        }
         foreach (['name' => 'name', 'description' => 'description', 'short_description' => 'description_short'] as $target => $property) {
             if (isset($mappedValues[$target]) && $write($target . '.' . $idLangDefault)) {
                 $translations = is_array($product->$property) ? $product->$property : [];
@@ -73,6 +78,7 @@ class ProductImporter
                 $product->$field = $translations;
             }
         }
+        $this->fillOtherLanguages($product, $mappedValues, $previousDefault, $idLangDefault);
         $deliveryTime = isset($mappedValues['delivery_time']) ? (int) $mappedValues['delivery_time'] : (isset($mappedValues['delivery_in_stock']) || isset($mappedValues['delivery_out_stock']) ? DeliveryTimeNoteType::TYPE_SPECIFIC : null);
         if ($deliveryTime !== null && $write('delivery_time')) {
             $product->additional_delivery_times = $deliveryTime;
@@ -331,4 +337,24 @@ class ProductImporter
         }
     }
 
+
+    /**
+     * Copies the source-language texts to the shop's other languages (empty or untouched copies only).
+     *
+     * @param array<string, ?string> $previousDefault source-language values before this import
+     */
+    private function fillOtherLanguages(\Product $product, array $mappedValues, array $previousDefault, int $idLangDefault): void
+    {
+        $idLangs = array_map(static fn (array $language): int => (int) $language['id_lang'], \Language::getLanguages(false));
+        $keys = ['description_short' => 'short_description'];
+        foreach ($previousDefault as $property => $previous) {
+            if (!isset($mappedValues[$keys[$property] ?? $property]) || !is_array($product->$property)) {
+                continue;
+            }
+            $product->$property = LanguageFallback::fill($product->$property, $idLangDefault, $previous, $idLangs);
+        }
+        if (isset($mappedValues['name']) && is_array($product->link_rewrite)) {
+            $product->link_rewrite = LanguageFallback::slugs($product->link_rewrite, $product->name, $idLangDefault, $idLangs, static fn (string $name): string => (string) \Tools::str2url($name));
+        }
+    }
 }
