@@ -69,7 +69,7 @@ The new fields above follow the same manual-edit protection as the other fields 
 
 The **supplier** is set on the General tab. It tags every product of the source and needs suppliers to exist (Catalog > Brands & Suppliers). Each imported product also gets a supplier association with the feed identifier as its supplier reference (see "Identity"). Clearing it leaves existing suppliers untouched. Other General settings: root category (default `PS_HOME_CATEGORY`, i.e. Home; the **Use Home** button clears the choice), source language (`id_lang_default`, default 1) and `deactivate_missing`.
 
-Existing products keep fields you do not map. New products without categories go to `PS_HOME_CATEGORY`, and the first resolved category becomes the default category. Category and brand names are matched exactly under their parent and filled in every installed language.
+Text fields are written in the source language and copied to the shop's other languages when those are empty or still an untouched copy of the previous source text; real translations are kept, and a new slug comes from that language's name. Existing products keep fields you do not map. New products without categories go to `PS_HOME_CATEGORY`, and the first resolved category becomes the default category. Category and brand names are matched exactly under their parent and filled in every installed language.
 
 ### Images
 
