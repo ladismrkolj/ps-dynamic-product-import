@@ -32,6 +32,8 @@
 #pi-grid-root .pi-map .pi-target-help { display: block; color: #666; margin-top: 2px; }
 #pi-grid-root .pi-formula-box, #pi-grid-root .pi-pattern-box { margin-top: 6px; }
 #pi-grid-root .pi-formula-box > *, #pi-grid-root .pi-pattern-box > * { margin-right: 6px; }
+#pi-grid-root .pi-carrier-box { margin-top: 6px; border: 0; padding: 0; }
+#pi-grid-root .pi-carrier-item { display: block; font-weight: normal; margin: 2px 0; }
 #pi-grid-root details { margin-bottom: 16px; }
 #pi-configuration-panel .pi-cell-error { background: #f2dede; outline: 1px solid #a94442; }
 #pi-configuration-panel .pi-preview-scroll { overflow-x: auto; max-width: 100%; }
@@ -74,7 +76,7 @@
     ['delivery_in_stock', '', 'Delivery label shown when the product is in stock.'],
     ['delivery_out_stock', '', 'Delivery label shown when the product is out of stock.'],
     ['additional_shipping_cost', '', 'Additional shipping fee for this product.', {group: 'Shipping'}],
-    ['carriers', 'list', 'Carrier names or IDs; empty list = all carriers.', {carriers: true}],
+    ['carriers', 'list', 'Carrier names or IDs; pick the shop carriers directly, or use a formula. An empty list (All carriers) = all carriers.', {carriers: true}],
     ['on_sale', '', 'Show the “On sale!” flag.', {group: 'Merchandising', quick: [['true', 'true'], ['false', 'false']]}],
     ['meta_title', '', 'SEO title (truncated to 255 characters).', {group: 'SEO'}],
     ['meta_description', '', 'SEO description (truncated to 512 characters).']
@@ -96,9 +98,47 @@
     ['features', 'map or list', 'Features of this variant ({feed name: value} map or list of {name, value}), added to the product\'s features: every distinct value across the variants is kept (several values per feature). Names go through the Features tab.', {hint: "Examples: row(fields['specification_table'], variant['size'])  or  row(fields['specification_table'], ['Area (m²)'], variant['size'])  or  pairs(path(variant, 'attrs'), 'name', 'value')"}]
   ];
 
+  // pi-carrier-list:begin (pure; run by tests/CarrierListScriptTest.php)
   function quote(value) {
     return "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
   }
+  // `['DPD', 'GLS']` for the carrier names; the same literal the formula helper builds.
+  function carrierListRender(names) {
+    return '[' + names.map(quote).join(', ') + ']';
+  }
+  // The names of an expression that is exactly a literal list of quoted strings, [] for an empty list; null for anything else.
+  function carrierListParse(expression) {
+    var text = String(expression).trim();
+    if (text.charAt(0) !== '[' || text.charAt(text.length - 1) !== ']') return null;
+    var names = [];
+    var at = 1;
+    var end = text.length - 1;
+    function skip() { while (at < end && /\s/.test(text.charAt(at))) at++; }
+    skip();
+    if (at === end) return names;
+    for (;;) {
+      if (text.charAt(at) !== "'") return null;
+      var name = '';
+      at++;
+      for (;;) {
+        if (at >= end) return null;
+        var char = text.charAt(at++);
+        if (char === "'") break;
+        if (char === '\\') {
+          if (at >= end) return null;
+          char = text.charAt(at++);
+          if (char !== '\\' && char !== "'") return null;
+        }
+        name += char;
+      }
+      if (names.indexOf(name) === -1) names.push(name);
+      skip();
+      if (at === end) return names;
+      if (text.charAt(at++) !== ',') return null;
+      skip();
+    }
+  }
+  // pi-carrier-list:end
   function isListColumn(parts) { return parts[parts.length - 1] === null; }
   // Path of the value itself: the trailing list marker is dropped, a list column is the list.
   function base(parts) { return isListColumn(parts) ? parts.slice(0, -1) : parts; }
@@ -447,7 +487,7 @@
         var insert = cursorInserter(row.textarea);
         var picker = document.createElement('select');
         picker.setAttribute('aria-label', 'Carrier to insert');
-        picker.add(new Option(CARRIERS.length ? 'Shop carriers…' : 'No active carriers', ''));
+        picker.add(new Option(CARRIERS.length ? 'Carrier to insert…' : 'No active carriers', ''));
         CARRIERS.forEach(function (name) { picker.add(new Option(name, name)); });
         var one = document.createElement('button');
         one.type = 'button';
@@ -462,7 +502,82 @@
         row.box.appendChild(picker);
         row.box.appendChild(one);
         row.box.appendChild(list);
+        addCarrierPicker(row, cell);
       }
+    }
+    // Direct choice of the shop's carriers: a checkbox list that stores the same literal list the formula path writes.
+    // Nothing ticked = not mapped; "All carriers" = the explicit empty list.
+    function addCarrierPicker(row, cell) {
+      var formula = row.select.querySelector('option[value="__formula__"]');
+      row.select.insertBefore(new Option('Shop carriers…', '__carriers__'), formula);
+      var box = document.createElement('fieldset');
+      box.className = 'pi-carrier-box';
+      box.setAttribute('aria-label', 'Shop carriers');
+      var note = document.createElement('span');
+      note.className = 'pi-target-help';
+      note.textContent = 'Tick the carriers this product may use. “All carriers” allows every carrier; ticking nothing leaves the field not mapped.';
+      box.appendChild(note);
+      var checks = document.createElement('div');
+      box.appendChild(checks);
+      var all = null;
+      var boxes = [];
+      function changed() { row.select.dispatchEvent(new Event('change', {bubbles: true})); }
+      function item(label, value, marked) {
+        var wrap = document.createElement('label');
+        wrap.className = 'pi-carrier-item';
+        var input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = value;
+        wrap.appendChild(input);
+        wrap.appendChild(document.createTextNode(' ' + label));
+        if (marked) {
+          var mark = document.createElement('span');
+          mark.className = 'label label-warning';
+          mark.textContent = 'not an active carrier of this shop';
+          wrap.appendChild(document.createTextNode(' '));
+          wrap.appendChild(mark);
+        }
+        checks.appendChild(wrap);
+        return input;
+      }
+      function build(selected, everyone) {
+        checks.replaceChildren();
+        all = item('All carriers', '', false);
+        all.checked = everyone;
+        all.addEventListener('change', function () {
+          if (all.checked) boxes.forEach(function (input) { input.checked = false; });
+          changed();
+        });
+        boxes = CARRIERS.concat(selected.filter(function (name) { return CARRIERS.indexOf(name) === -1; })).map(function (name) {
+          var input = item(name, name, CARRIERS.indexOf(name) === -1);
+          input.checked = selected.indexOf(name) !== -1;
+          input.addEventListener('change', function () {
+            if (input.checked) all.checked = false;
+            changed();
+          });
+          return input;
+        });
+      }
+      build([], false);
+      row.carriers = {
+        box: box,
+        expression: function () {
+          if (all.checked) return '[]';
+          var names = boxes.filter(function (input) { return input.checked; }).map(function (input) { return input.value; });
+          return names.length ? carrierListRender(names) : '';
+        },
+        // Show a saved literal list as ticks; any other expression is left to the formula view.
+        attach: function (expression) {
+          var names = carrierListParse(expression);
+          if (names === null) return false;
+          build(names, names.length === 0);
+          return true;
+        },
+        reset: function () { build([], false); }
+      };
+      row.select.addEventListener('change', function () { box.style.display = row.select.value === '__carriers__' ? '' : 'none'; });
+      box.style.display = 'none';
+      cell.appendChild(box);
     }
 
     // ---- PrestaShop-field-first mapping editor ----
@@ -578,12 +693,25 @@
         var value = row.select.value;
         if (value === '') return '';
         if (value === '__formula__') return row.textarea.value;
+        if (value === '__carriers__') return row.carriers.expression();
         var option = optionByValue[value];
         return option ? option.forms(row.name())[0] : '';
       }
       function attach(row, expression) {
         var wanted = expression.trim();
         var match = null;
+        if (row.carriers) {
+          var listed = wanted !== '' && row.carriers.attach(wanted);
+          if (!listed) row.carriers.reset();
+          if (listed) {
+            row.select.value = '__carriers__';
+            row.textarea.value = '';
+            row.box.style.display = 'none';
+            row.carriers.box.style.display = '';
+            return;
+          }
+          row.carriers.box.style.display = 'none';
+        }
         if (wanted) {
           var target = row.name();
           match = options.find(function (option) { return option.forms(target).indexOf(wanted) !== -1; }) || null;
