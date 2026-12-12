@@ -121,7 +121,13 @@ class PreviewBuilder
      */
     public function table(array $source, array $items, int $limit = self::TABLE_LIMIT, ?callable $referenceOwner = null, ?array $carriers = null): array
     {
-        $targets = array_keys($source['field_mapping']);
+        $languages = is_array($source['languages'] ?? null) ? $source['languages'] : [];
+        $targets = [];
+        foreach (array_keys($source['field_mapping']) as $key) {
+            // The per-language expressions of a field show inside the field's own cell.
+            $targets[] = LanguageMapping::parseKey((string) $key)[0] ?? $key;
+        }
+        $targets = array_values(array_unique($targets));
         if (self::variantFeaturesExpression($source) !== null && !in_array('features', $targets, true)) {
             $targets[] = 'features';
         }
@@ -180,6 +186,12 @@ class PreviewBuilder
                     $text = self::display($value);
                 }
                 $cells[$target] = ['value' => $text, 'error' => $error, 'note' => $note];
+                if (in_array($target, LanguageMapping::FIELDS, true)) {
+                    $perLanguage = $this->languageCells((string) $target, $result['base'], $source, $languages);
+                    if ($perLanguage !== []) {
+                        $cells[$target]['languages'] = $perLanguage;
+                    }
+                }
             }
             $variantErrors = isset($result['errors']['variants']) ? 1 : 0;
             $basePrice = $result['base']['values']['price'] ?? null;
@@ -206,6 +218,41 @@ class PreviewBuilder
         }
 
         return ['targets' => $targets, 'rows' => $rows];
+    }
+
+    /**
+     * The value every shop language gets for a field that has per-language expressions, and whether it is the copy
+     * of the default language. Empty when the field has none.
+     *
+     * @param array{values: array<string, mixed>, errors: array<string, string>} $base
+     * @param array<int, string> $languages shop language names by id
+     *
+     * @return list<array{id_lang: int, name: string, value: ?string, error: ?string, fallback: bool, default: bool}>
+     */
+    private function languageCells(string $target, array $base, array $source, array $languages): array
+    {
+        $idDefault = (int) ($source['id_lang_default'] ?? 1);
+        $hasOwn = false;
+        foreach (array_keys($source['field_mapping']) as $key) {
+            $parsed = LanguageMapping::parseStoredKey((string) $key);
+            $hasOwn = $hasOwn || ($parsed !== null && $parsed[0] === $target && isset($languages[$parsed[1]]));
+        }
+        if (!$hasOwn) {
+            return [];
+        }
+        $idLangs = array_keys($languages);
+        $values = LanguageMapping::valuesFor($base['values'], $target, $idDefault, $idLangs);
+        $ordered = array_merge([$idDefault], array_diff($idLangs, [$idDefault]));
+        $cells = [];
+        foreach ($ordered as $idLang) {
+            $key = $idLang === $idDefault ? $target : LanguageMapping::key($target, $idLang);
+            $own = $idLang === $idDefault || isset($values[$idLang]);
+            $value = $own ? ($values[$idLang] ?? null) : ($values[$idDefault] ?? null);
+            $cells[] = ['id_lang' => (int) $idLang, 'name' => (string) ($languages[$idLang] ?? $idLang), 'value' => self::display($value),
+                'error' => $base['errors'][$key] ?? null, 'fallback' => !$own, 'default' => $idLang === $idDefault];
+        }
+
+        return $cells;
     }
 
     /**

@@ -234,6 +234,10 @@ class ImportRunnerTest extends TestCase
             {
                 return 123.5;
             }
+            public function languageIds(): array
+            {
+                return [1, 2];
+            }
             public function deactivateProduct(int $idProduct, ?bool $importedActive = null): bool
             {
                 $active = $this->state->activeInStore[$idProduct] ?? true;

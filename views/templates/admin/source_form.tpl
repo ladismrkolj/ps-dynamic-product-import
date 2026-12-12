@@ -15,7 +15,7 @@ Exclude one brand: <code>fields['brand'] != 'Nike'</code>
   <div class="tab-content">
     <div id="pi-general" class="tab-pane active" role="tabpanel" aria-labelledby="pi-general-link"><div class="pi-pane-head"><span class="pi-muted">Basic settings of this source: where the feed is, how items are identified and what is imported.</span><details class="pi-howto"><summary>How this works</summary><div>The source location, format and identifier decide how the feed is read and how items are linked to products. The filter limits which items are imported. Product fields, Categories, Brands and Features are configured on their own tabs. Mapping-tab changes are saved with the Save button.</div></details></div></div>
     <div id="pi-products" class="tab-pane" role="tabpanel" aria-labelledby="pi-products-link">
-<div id="pi-grid-root" data-state="{$pi_state_json|escape:'html':'UTF-8'}" data-carriers="{$pi_carriers_json|escape:'html':'UTF-8'}">
+<div id="pi-grid-root" data-state="{$pi_state_json|escape:'html':'UTF-8'}" data-carriers="{$pi_carriers_json|escape:'html':'UTF-8'}" data-languages="{$pi_languages_json|escape:'html':'UTF-8'}">
   <div class="pi-grid-toolbar">
     <button type="button" id="pi-refresh-feed" class="btn btn-default">Refresh feed</button>
     <span id="pi-feed-status" role="status" aria-live="polite">Feed not loaded.</span>

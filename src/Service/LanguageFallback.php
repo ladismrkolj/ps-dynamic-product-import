@@ -13,17 +13,18 @@ class LanguageFallback
      *
      * @param array<int, string> $translations values per language id, default language already updated
      * @param int[] $idLangs ids of all languages to consider
+     * @param int[] $skip languages that have an own mapped value and are never copied into
      *
      * @return array<int, string>
      */
-    public static function fill(array $translations, int $idLangDefault, ?string $previousDefault, array $idLangs): array
+    public static function fill(array $translations, int $idLangDefault, ?string $previousDefault, array $idLangs, array $skip = []): array
     {
         $default = (string) ($translations[$idLangDefault] ?? '');
         if ($default === '') {
             return $translations;
         }
         foreach ($idLangs as $idLang) {
-            if ($idLang === $idLangDefault) {
+            if ($idLang === $idLangDefault || in_array($idLang, $skip, true)) {
                 continue;
             }
             $value = (string) ($translations[$idLang] ?? '');

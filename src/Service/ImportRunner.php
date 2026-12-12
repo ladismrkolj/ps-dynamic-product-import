@@ -62,6 +62,9 @@ class ImportRunner
                 $this->sourceRepository->setConsecutiveEmptyCount($idSource, 0);
             }
         }
+        foreach (LanguageMapping::warnings($source['field_mapping'], $this->catalog->languageIds()) as $warning) {
+            $this->log($log, $warning);
+        }
         $tombstones = array_flip($this->productLinks->findTombstonedExternalIds($idSource));
         $tombstoneSkipped = 0;
         /** @var array<int, array{external_id: string, index: int|string, entries: list<string>}> */
@@ -346,7 +349,7 @@ class ImportRunner
      */
     private function nativeValues(array $values, int|string $index, int $idLang, string &$log): array
     {
-        $limited = NativeFields::limitTexts($values, NativeFields::PRODUCT_TEXT_LIMITS);
+        $limited = NativeFields::limitTexts($values, LanguageMapping::expandLimits(NativeFields::PRODUCT_TEXT_LIMITS, $values));
         $values = $limited['values'];
         foreach ($limited['warnings'] as $warning) {
             $this->log($log, "item $index field $warning");

@@ -88,7 +88,7 @@ class SourceConfigTransfer
                 'default_category' => $path($id($source['default_id_category'] ?? null, $lookups['category_path'])),
                 'default_manufacturer' => $id($source['default_id_manufacturer'] ?? null, $lookups['manufacturer_name']),
                 'supplier' => $id($source['id_supplier'] ?? null, $lookups['supplier_name']),
-                'field_mapping' => $fieldMapping,
+                'field_mapping' => LanguageMapping::toIso($fieldMapping, $lookups['language_iso']),
                 'variant_mapping' => $variant,
             ],
             'category_mappings' => $categories,
@@ -108,7 +108,10 @@ class SourceConfigTransfer
             . "# location:           where the feed comes from: an http:// or https:// URL, or a file path inside the import folder\n"
             . "#                     (relative paths are resolved inside it). source_format selects how the feed is read.\n"
             . "# delete_missing_days: with deactivate_missing, delete a product that has been missing this many days. ~ or 0 = never.\n"
-            . "# field_mapping:      PrestaShop field: feed expression.\n"
+            . "# field_mapping:      PrestaShop field: feed expression. A text field with one language version per shop language\n"
+            . "#                     (name, description, short_description, meta_title, meta_description, available_now, available_later,\n"
+            . "#                     delivery_in_stock, delivery_out_stock) may also have 'field.iso' entries, e.g. name.sl: the expression for\n"
+            . "#                     that language. The plain entry is for the source language. A language not installed here is skipped.\n"
             . "# root_category:      where new categories are created. ~ or null = Home. Existing categories are never moved.\n"
             . "# category_mappings:  feed category path: PrestaShop category path below the shop root (names joined with ' > ',\n"
             . "#                     matched exactly). ~ or null = resolve and connect it again on the next run. A name that itself\n"
@@ -375,6 +378,7 @@ class SourceConfigTransfer
             $warnings[] = 'Language "' . $in['language'] . '" is not installed here; the shop default language was used.';
         }
         $data['id_lang_default'] = $idLang;
+        $data['field_mapping'] = self::languageIds($data['field_mapping'], $lookups['language_id'], $warnings);
 
         $data['root_category_id'] = self::categoryId($in['root_category'], 'Root category', $lookups, $idLang, $warnings);
         $data['default_id_category'] = self::categoryId($in['default_category'], 'Default category', $lookups, $idLang, $warnings);
@@ -420,6 +424,9 @@ class SourceConfigTransfer
         }
         if (array_key_exists('unmapped_features', $in)) {
             $changes['unmapped_features'] = $in['unmapped_features'];
+        }
+        if (isset($changes['field_mapping'])) {
+            $changes['field_mapping'] = self::languageIds($changes['field_mapping'], $lookups['language_id'], $warnings);
         }
         $idLang = (int) $existing['id_lang_default'];
         if (array_key_exists('language', $in)) {
@@ -776,6 +783,14 @@ class SourceConfigTransfer
         }
 
         return $value;
+    }
+
+    /** The mapping JSON with per-language keys (`name.sl`) turned into this shop's language ids; unknown languages are skipped with a warning. */
+    private static function languageIds(string $mappingJson, callable $idByIso, array &$warnings): string
+    {
+        $mapping = json_decode($mappingJson, true);
+
+        return self::encodeObject(LanguageMapping::fromIso(is_array($mapping) ? $mapping : [], $idByIso, $warnings));
     }
 
     /** @return string the mapping as the JSON object stored in pi_source.field_mapping */

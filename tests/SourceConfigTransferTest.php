@@ -482,6 +482,35 @@ class SourceConfigTransferTest extends TestCase
         }
     }
 
+    public function testPerLanguageMappingsTravelAsIsoCodes(): void
+    {
+        $source = self::source(['field_mapping' => '{"name":"fields.title","name.2":"fields.titel","name.7":"fields.gone"}']);
+        $document = (new SourceConfigTransfer())->build($source, [], [], [], self::lookups(), '0.21.0', '2026-01-02T03:04:05+00:00');
+        self::assertSame(['name' => 'fields.title', 'name.sl' => 'fields.titel'], $document['source']['field_mapping']);
+
+        $transfer = new SourceConfigTransfer();
+        $yaml = SourceConfigTransfer::encode($document);
+        $result = $transfer->resolve($transfer->parse($yaml), self::importLookups(), static fn () => false);
+        self::assertSame('{"name":"fields.title","name.2":"fields.titel"}', $result['source']['field_mapping']);
+        self::assertSame([], $result['warnings']);
+    }
+
+    public function testUnknownMappingLanguageIsAWarningOnImportAndOverwrite(): void
+    {
+        $transfer = new SourceConfigTransfer();
+        $document = $transfer->build(self::source(), [], [], [], self::lookups(), '0.21.0', '2026-01-02T03:04:05+00:00');
+        $document['source']['field_mapping'] = ['name' => 'fields.title', 'name.de' => 'fields.titel', 'name.sl' => 'fields.t'];
+        $result = $transfer->resolve($transfer->parse(SourceConfigTransfer::encode($document)), self::importLookups(), static fn () => false);
+        self::assertSame('{"name":"fields.title","name.2":"fields.t"}', $result['source']['field_mapping']);
+        self::assertCount(1, $result['warnings']);
+        self::assertStringContainsString('"de"', $result['warnings'][0]);
+
+        $mapping = "  field_mapping:\n    name: fields.title\n    name.de: fields.titel\n    name.sl: fields.t\n";
+        $overwrite = $transfer->resolveOverwrite($transfer->parse("format: productimport-source\nversion: 1\nsource:\n" . $mapping, true), self::existing(), self::importLookups());
+        self::assertSame('{"name":"fields.title","name.2":"fields.t"}', $overwrite['source']['field_mapping']);
+        self::assertCount(1, $overwrite['warnings']);
+    }
+
     public function testOverwriteUpsertsListedEntriesAndKeepsTheRest(): void
     {
         $yaml = "format: productimport-source\nversion: 1\nsource:\n  name: New name\n  technical_key: renamed\n  default_manufacturer: ~\n  default_category: Home > Sport\n"

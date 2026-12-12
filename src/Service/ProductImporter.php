@@ -7,6 +7,14 @@ use ProductImport\Repository\ExternalProductRepository;
 
 class ProductImporter
 {
+    /** Mapping target => Product property of every text that exists per language. */
+    private const TEXT_PROPERTIES = [
+        'name' => 'name', 'description' => 'description', 'short_description' => 'description_short',
+        'available_now' => 'available_now', 'available_later' => 'available_later',
+        'delivery_in_stock' => 'delivery_in_stock', 'delivery_out_stock' => 'delivery_out_stock',
+        'meta_title' => 'meta_title', 'meta_description' => 'meta_description',
+    ];
+
     private $products;
 
     public function __construct(ExternalProductRepository $products)
@@ -40,7 +48,8 @@ class ProductImporter
         }
         // Fields whose store value differs from what the import last wrote were edited manually: keep them.
         $imported = $link['imported_values'] ?? [];
-        $current = $isNew || $imported === [] ? [] : ImportedValues::fingerprint($this->storeValues($product, $idLangDefault));
+        $idLangs = array_values(array_unique(array_merge([$idLangDefault], array_map(static fn (array $language): int => (int) $language['id_lang'], \Language::getLanguages(false)))));
+        $current = $isNew || $imported === [] ? [] : ImportedValues::fingerprint($this->storeValues($product, $idLangs));
         $written = [];
         $write = static function (string $key) use ($imported, $current, &$written): bool {
             if (!ImportedValues::writable($imported, $current, $key)) {
@@ -49,36 +58,30 @@ class ProductImporter
             $written[] = $key;
             return true;
         };
-        $translatable = ['name', 'description', 'description_short', 'available_now', 'available_later', 'delivery_in_stock', 'delivery_out_stock', 'meta_title', 'meta_description'];
         $previousDefault = [];
-        foreach ($translatable as $property) {
+        $ownLanguages = [];
+        foreach (self::TEXT_PROPERTIES as $target => $property) {
             $previousDefault[$property] = is_array($product->$property) && isset($product->$property[$idLangDefault]) ? (string) $product->$property[$idLangDefault] : null;
-        }
-        foreach (['name' => 'name', 'description' => 'description', 'short_description' => 'description_short'] as $target => $property) {
-            if (isset($mappedValues[$target]) && $write($target . '.' . $idLangDefault)) {
-                $translations = is_array($product->$property) ? $product->$property : [];
-                $value = (string) $mappedValues[$target];
+            $ownLanguages[$property] = LanguageMapping::ownLanguages($mappedValues, $target, $idLangDefault, $idLangs);
+            foreach (LanguageMapping::valuesFor($mappedValues, $target, $idLangDefault, $idLangs) as $idLang => $value) {
+                if (!$write(LanguageMapping::key($target, $idLang))) {
+                    continue;
+                }
                 if ($property === 'description_short') {
                     $limit = (int) \Configuration::get('PS_PRODUCT_SHORT_DESC_LIMIT');
                     $value = ShortDescriptionLimiter::limit($value, $limit > 0 ? $limit : 800);
                 }
-                $translations[$idLangDefault] = $value;
+                $translations = is_array($product->$property) ? $product->$property : [];
+                $translations[$idLang] = $value;
                 $product->$property = $translations;
                 if ($property === 'name') {
                     $slugs = is_array($product->link_rewrite) ? $product->link_rewrite : [];
-                    $slugs[$idLangDefault] = \Tools::str2url($value) ?: 'product';
+                    $slugs[$idLang] = \Tools::str2url($value) ?: 'product';
                     $product->link_rewrite = $slugs;
                 }
             }
         }
-        foreach (['available_now', 'available_later', 'delivery_in_stock', 'delivery_out_stock', 'meta_title', 'meta_description'] as $field) {
-            if (isset($mappedValues[$field]) && $write($field . '.' . $idLangDefault)) {
-                $translations = is_array($product->$field) ? $product->$field : [];
-                $translations[$idLangDefault] = (string) $mappedValues[$field];
-                $product->$field = $translations;
-            }
-        }
-        $this->fillOtherLanguages($product, $mappedValues, $previousDefault, $idLangDefault);
+        $this->fillOtherLanguages($product, $mappedValues, $previousDefault, $ownLanguages, $idLangDefault, $idLangs);
         $deliveryTime = isset($mappedValues['delivery_time']) ? (int) $mappedValues['delivery_time'] : (isset($mappedValues['delivery_in_stock']) || isset($mappedValues['delivery_out_stock']) ? DeliveryTimeNoteType::TYPE_SPECIFIC : null);
         if ($deliveryTime !== null && $write('delivery_time')) {
             $product->additional_delivery_times = $deliveryTime;
@@ -196,7 +199,7 @@ class ProductImporter
         if ($written !== []) {
             // Fingerprint the saved store values: PrestaShop may normalize them on save (e.g. HTML purification).
             $product->clearCache();
-            $saved = ImportedValues::fingerprint($this->storeValues(new \Product((int) $product->id), $idLangDefault));
+            $saved = ImportedValues::fingerprint($this->storeValues(new \Product((int) $product->id), $idLangs));
             $imported = array_intersect_key($saved, array_flip($written)) + $imported;
         }
         $this->products->link($idSource, $externalId, (int) $product->id, null, $imported);
@@ -277,18 +280,18 @@ class ProductImporter
         return self::categoriesAreOrphaned($default > 0 && \Validate::isLoadedObject(new \Category($default)), (int) $count);
     }
 
-    /** Store values the import can write, normalized to strings for comparison. */
-    private function storeValues(\Product $product, int $idLang): array
+    /**
+     * Store values the import can write, normalized to strings for comparison; texts for every given language.
+     *
+     * @param int[] $idLangs
+     */
+    private function storeValues(\Product $product, array $idLangs): array
     {
         $categories = \Db::getInstance()->executeS('SELECT `id_category` FROM `' . _DB_PREFIX_ . 'category_product` WHERE `id_product` = ' . (int) $product->id . ' ORDER BY `id_category`');
         if ($categories === false) {
             throw new \RuntimeException('Unable to read product categories.');
         }
-
-        return [
-            'name.' . $idLang => (string) ($product->name[$idLang] ?? ''),
-            'description.' . $idLang => ImportedValues::text($product->description[$idLang] ?? ''),
-            'short_description.' . $idLang => ImportedValues::text($product->description_short[$idLang] ?? ''),
+        $values = [
             'reference' => (string) $product->reference,
             'ean13' => (string) $product->ean13,
             'mpn' => (string) $product->mpn,
@@ -299,12 +302,6 @@ class ProductImporter
             'manufacturer' => (string) (int) $product->id_manufacturer,
             'supplier' => (string) (int) $product->id_supplier,
             'categories' => (int) $product->id_category_default . ':' . implode(',', array_column($categories, 'id_category')),
-            'available_now.' . $idLang => (string) ($product->available_now[$idLang] ?? ''),
-            'available_later.' . $idLang => (string) ($product->available_later[$idLang] ?? ''),
-            'delivery_in_stock.' . $idLang => (string) ($product->delivery_in_stock[$idLang] ?? ''),
-            'delivery_out_stock.' . $idLang => (string) ($product->delivery_out_stock[$idLang] ?? ''),
-            'meta_title.' . $idLang => (string) ($product->meta_title[$idLang] ?? ''),
-            'meta_description.' . $idLang => (string) ($product->meta_description[$idLang] ?? ''),
             'delivery_time' => (string) (int) $product->additional_delivery_times,
             'additional_shipping_cost' => ImportedValues::number($product->additional_shipping_cost),
             'on_sale' => (string) (int) (bool) $product->on_sale,
@@ -312,6 +309,14 @@ class ProductImporter
             'carriers' => self::carriersFingerprint($product),
             'related_products' => self::relatedFingerprint((int) $product->id),
         ];
+        foreach (self::TEXT_PROPERTIES as $target => $property) {
+            foreach ($idLangs as $idLang) {
+                $text = $product->$property[$idLang] ?? '';
+                $values[LanguageMapping::key($target, $idLang)] = in_array($target, ['description', 'short_description'], true) ? ImportedValues::text($text) : (string) $text;
+            }
+        }
+
+        return $values;
     }
 
     private function importImages(\Product $product, array $values): void
@@ -340,18 +345,19 @@ class ProductImporter
 
     /**
      * Copies the source-language texts to the shop's other languages (empty or untouched copies only).
+     * Languages with an own mapped value are left alone.
      *
-     * @param array<string, ?string> $previousDefault source-language values before this import
+     * @param array<string, ?string> $previousDefault source-language values before this import, by product property
+     * @param array<string, list<int>> $ownLanguages languages with an own mapped value, by product property
+     * @param int[] $idLangs
      */
-    private function fillOtherLanguages(\Product $product, array $mappedValues, array $previousDefault, int $idLangDefault): void
+    private function fillOtherLanguages(\Product $product, array $mappedValues, array $previousDefault, array $ownLanguages, int $idLangDefault, array $idLangs): void
     {
-        $idLangs = array_map(static fn (array $language): int => (int) $language['id_lang'], \Language::getLanguages(false));
-        $keys = ['description_short' => 'short_description'];
-        foreach ($previousDefault as $property => $previous) {
-            if (!isset($mappedValues[$keys[$property] ?? $property]) || !is_array($product->$property)) {
+        foreach (self::TEXT_PROPERTIES as $target => $property) {
+            if (!isset($mappedValues[$target]) || !is_array($product->$property)) {
                 continue;
             }
-            $product->$property = LanguageFallback::fill($product->$property, $idLangDefault, $previous, $idLangs);
+            $product->$property = LanguageFallback::fill($product->$property, $idLangDefault, $previousDefault[$property], $idLangs, $ownLanguages[$property]);
         }
         if (isset($mappedValues['name']) && is_array($product->link_rewrite)) {
             $product->link_rewrite = LanguageFallback::slugs($product->link_rewrite, $product->name, $idLangDefault, $idLangs, static fn (string $name): string => (string) \Tools::str2url($name));
