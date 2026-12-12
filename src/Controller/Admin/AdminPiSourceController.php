@@ -305,6 +305,7 @@ class AdminPiSourceController extends ModuleAdminController
                 'default_id_manufacturer' => $saved['default_id_manufacturer'] ?? null,
                 'unmapped_features' => $saved['unmapped_features'] ?? \ProductImport\Service\FeatureMapping::UNMAPPED_IGNORE,
                 'id_lang_default' => (int) ($saved['id_lang_default'] ?? Configuration::get('PS_LANG_DEFAULT')),
+                'languages' => array_column(Language::getLanguages(false), 'name', 'id_lang'),
                 'identifier_field' => $_POST['identifier_field'] ?? ($saved['identifier_field'] ?? ''),
                 'field_mapping' => $mapping,
                 'variant_mapping' => $variantMapping,
@@ -1166,6 +1167,7 @@ class AdminPiSourceController extends ModuleAdminController
         ];
         $this->context->smarty->assign('pi_staged_json', $this->submittedStaged);
         $this->context->smarty->assign('pi_state_json', json_encode($state, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}');
+        $this->context->smarty->assign('pi_languages_json', json_encode(array_map(static fn (array $language): array => ['id' => (int) $language['id_lang'], 'name' => (string) $language['name']], Language::getLanguages(false)), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]');
         $this->context->smarty->assign('pi_carriers_json', json_encode(array_column((new \ProductImport\Service\CatalogOptions())->carriers(), 'name'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '[]');
         $this->context->smarty->assign(['pi_can_discover' => $this->access('edit'), 'pi_preview_id' => $id, 'pi_preview_url' => $this->context->link->getAdminLink('AdminPiSource'), 'pi_run_log_url' => $this->context->link->getAdminLink('AdminPiRunLog'), 'pi_run_name' => $source['name'], 'pi_run_baseline' => (new \ProductImport\Repository\ImportRunRepository())->maxId(), 'pi_run_deactivate' => $source['deactivate_missing'], 'pi_can_run' => $this->access('edit')]);
         $testHtml = $this->context->smarty->fetch(dirname(__DIR__, 3) . '/views/templates/admin/preview.tpl');
@@ -1361,6 +1363,17 @@ class AdminPiSourceController extends ModuleAdminController
         $languageIds = array_map('intval', array_column(Language::getLanguages(false), 'id_lang'));
         if (!in_array($data['id_lang_default'], $languageIds, true)) {
             throw new InvalidArgumentException('Selected source language does not exist.');
+        }
+        foreach (array_keys($mapping) as $key) {
+            if (\ProductImport\Service\LanguageMapping::warnings([$key => ''], $languageIds) !== []) {
+                throw new InvalidArgumentException('Mapping target ' . $key . ' is for a language that does not exist in this shop. Remove that row.');
+            }
+        }
+        foreach (array_keys($mapping) as $key) {
+            $parsed = \ProductImport\Service\LanguageMapping::parseStoredKey((string) $key);
+            if ($parsed !== null && $parsed[1] === $data['id_lang_default']) {
+                throw new InvalidArgumentException('Mapping ' . $key . ' is for the source language: use the ' . $parsed[0] . ' expression instead.');
+            }
         }
         \ProductImport\Service\SourceConfigTransfer::validateSourceFields($data);
         $existing = $this->sources->findByTechnicalKey($data['technical_key']);

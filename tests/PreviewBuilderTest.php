@@ -67,6 +67,21 @@ class PreviewBuilderTest extends TestCase
         return $source + ['id_source' => 7, 'root_category_id' => 9, 'default_id_category' => 23, 'default_id_manufacturer' => 24, 'unmapped_features' => 'create', 'id_lang_default' => 1, 'field_mapping' => []];
     }
 
+    public function testTableShowsEachLanguageInsideTheFieldCellAndMarksCopies(): void
+    {
+        $source = $this->withDefaults(['id_lang_default' => 1, 'languages' => [1 => 'English', 2 => 'Slovenščina', 3 => 'Deutsch'],
+            'field_mapping' => ['name' => 'path(fields, "en")', 'name.2' => 'path(fields, "sl")', 'name.3' => 'path(fields, "de")', 'description' => 'path(fields, "en")']]);
+        $row = $this->builder()->table($source, [['en' => 'Chair', 'sl' => 'Stol']])['rows'][0];
+        self::assertSame(['name', 'description'], array_keys($row['cells']));
+        self::assertSame('Chair', $row['cells']['name']['value']);
+        self::assertArrayNotHasKey('languages', $row['cells']['description']);
+        self::assertSame([
+            ['id_lang' => 1, 'name' => 'English', 'value' => 'Chair', 'error' => null, 'fallback' => false, 'default' => true],
+            ['id_lang' => 2, 'name' => 'Slovenščina', 'value' => 'Stol', 'error' => null, 'fallback' => false, 'default' => false],
+            ['id_lang' => 3, 'name' => 'Deutsch', 'value' => 'Chair', 'error' => null, 'fallback' => true, 'default' => false],
+        ], $row['cells']['name']['languages']);
+    }
+
     public function testTableMapsItemsWithPerCellErrorsAndVariantCounts(): void
     {
         $source = $this->withDefaults(['field_mapping' => ['name' => 'path(fields, "name")', 'price' => 'str(fields["variants"])', 'regular_price' => 'path(fields, "regular_price")'],

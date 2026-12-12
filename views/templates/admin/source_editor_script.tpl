@@ -5,6 +5,9 @@
 #pi-reference-toggle .pi-ref-caret, #pi-formula-help-toggle .pi-ref-caret { vertical-align: middle; font-size: 20px; line-height: 1; transition: transform .15s; }
 #pi-reference-details[open] > #pi-reference-toggle .pi-ref-caret, #pi-formula-help[open] > #pi-formula-help-toggle .pi-ref-caret { transform: rotate(180deg); }
 .pi-formula-help-link { margin-left: 6px; font-weight: bold; }
+#pi-grid-root .pi-lang-row { margin-bottom: 6px; }
+#pi-grid-root .pi-lang-row > select { width: auto; max-width: 100%; display: inline-block; }
+#pi-configuration-panel .pi-lang-values { margin: 4px 0 0; padding-left: 14px; font-size: 12px; }
 #pi-grid-root .pi-grid-toolbar { margin-bottom: 8px; }
 #pi-grid-root .pi-grid-toolbar > * { margin-right: 8px; vertical-align: middle; }
 #pi-grid-root table td, #pi-grid-root table th { vertical-align: top; }
@@ -76,6 +79,8 @@
     ['meta_title', '', 'SEO title (truncated to 255 characters).', {group: 'SEO'}],
     ['meta_description', '', 'SEO description (truncated to 512 characters).']
   ];
+  // Product texts that exist once per shop language: the row gets a language switch (see mapEditor).
+  var LANG_FIELDS = ['name', 'description', 'short_description', 'meta_title', 'meta_description', 'available_now', 'available_later', 'delivery_in_stock', 'delivery_out_stock'];
   // These targets receive the whole list; every other canonical target gets first(<list>).
   var LIST_TARGETS = ['images', 'category_paths', 'related_products', 'features', 'carriers'];
   var VARIANT_TARGETS = [
@@ -157,6 +162,14 @@
     var identifierChoice = '';
     var saved = {};
     try { saved = JSON.parse(root.dataset.state || '{}'); } catch (error) { saved = {}; }
+    var LANGUAGES = [];
+    try { LANGUAGES = JSON.parse(root.dataset.languages || '[]'); } catch (error) { LANGUAGES = []; }
+    var languageField = form.querySelector('[name="id_lang_default"]');
+    function defaultLang() { return languageField ? String(languageField.value) : (LANGUAGES.length ? String(LANGUAGES[0].id) : ''); }
+    function languageName(id) {
+      var found = LANGUAGES.filter(function (language) { return String(language.id) === String(id); })[0];
+      return found ? found.name : String(id);
+    }
 
     var schema = {columns: [], total: 0, truncated: false};
     var byId = Object.create(null);
@@ -472,6 +485,68 @@
       var optionByValue = Object.create(null);
       var editor = {};
 
+      // ---- Language switch of a multilingual field: the row edits one language's expression at a time ----
+      // row.langExpr: 'main' = the source language's expression, <id_lang> = another language's own expression.
+      function langKey(row) { return row.lang === defaultLang() ? 'main' : row.lang; }
+      function stash(row) { if (row.switcher) row.langExpr[langKey(row)] = expressionOf(row); }
+      function renderSwitch(row) {
+        var def = defaultLang();
+        row.switcher.replaceChildren();
+        LANGUAGES.slice().sort(function (a, b) { return (String(b.id) === def) - (String(a.id) === def); }).forEach(function (language) {
+          var id = String(language.id);
+          var filled = id !== def && (row.langExpr[id] || '').trim() !== '';
+          row.switcher.add(new Option(language.name + (id === def ? ' (default)' : '') + (filled ? ' ✓' : ''), id));
+        });
+        row.switcher.value = row.lang;
+        row.langHelp.textContent = row.lang === def ? '' : 'Expression for ' + languageName(row.lang) + '. Leave it unmapped to use the ' + languageName(def) + ' text.';
+        row.select.setAttribute('aria-label', 'Feed field for ' + row.fixedName + ' (' + languageName(row.lang) + ')');
+        row.textarea.setAttribute('aria-label', 'Expression for ' + row.fixedName + ' (' + languageName(row.lang) + ')');
+      }
+      function addSwitch(row, cell) {
+        row.langExpr = {};
+        row.lang = defaultLang();
+        row.switcher = document.createElement('select');
+        row.switcher.className = 'pi-lang-switch';
+        row.switcher.setAttribute('aria-label', 'Language of ' + row.fixedName);
+        row.langHelp = document.createElement('span');
+        row.langHelp.className = 'pi-target-help';
+        var wrap = document.createElement('div');
+        wrap.className = 'pi-lang-row';
+        wrap.appendChild(row.switcher);
+        wrap.appendChild(row.langHelp);
+        cell.appendChild(wrap);
+        row.switcher.addEventListener('change', function () {
+          var next = row.switcher.value;
+          row.langExpr[langKey(row)] = expressionOf(row);
+          row.lang = next;
+          attach(row, row.langExpr[langKey(row)] || '');
+          renderSwitch(row);
+        });
+        var update = function () { stash(row); renderSwitch(row); };
+        row.select.addEventListener('change', update);
+        row.textarea.addEventListener('input', update);
+      }
+      // The expression rows of one table row: the field itself, then its per-language entries (never for the source language).
+      function entriesOf(row) {
+        if (!row.switcher) return [{target: row.name(), expression: expressionOf(row)}];
+        stash(row);
+        var def = defaultLang();
+        var out = [{target: row.name(), expression: row.langExpr.main || ''}];
+        Object.keys(row.langExpr).forEach(function (key) {
+          if (key !== 'main' && key !== def && (row.langExpr[key] || '').trim() !== '') out.push({target: row.name() + '.' + key, expression: row.langExpr[key]});
+        });
+        return out;
+      }
+      editor.refreshLanguages = function () {
+        rows.forEach(function (row) {
+          if (!row.switcher) return;
+          stash(row);
+          row.lang = defaultLang();
+          attach(row, row.langExpr.main || '');
+          renderSwitch(row);
+        });
+      };
+
       function fillOptions(row) {
         var groups = Object.create(null);
         row.select.replaceChildren(new Option('— not mapped —', ''));
@@ -594,6 +669,7 @@
         row.select = document.createElement('select');
         row.select.setAttribute('aria-label', 'Feed field for ' + (spec.target || cfg.heading));
         fillOptions(row);
+        var multilingual = cfg.languages && !spec.custom && LANG_FIELDS.indexOf(spec.target) !== -1 && LANGUAGES.length > 1;
         cell.appendChild(row.select);
         if (spec.custom) {
           var remove = document.createElement('button');
@@ -618,6 +694,12 @@
         row.box.appendChild(row.helper.element);
         addSampler(row.box, row.textarea, !!cfg.variantRows);
         cell.appendChild(row.box);
+        if (multilingual) {
+          addSwitch(row, cell);
+          cell.insertBefore(row.switcher.parentNode, row.select);
+          row.langExpr = Object.assign({main: spec.expression}, spec.langExpr || {});
+          if (spec.lang && LANGUAGES.some(function (language) { return String(language.id) === spec.lang; })) row.lang = spec.lang;
+        }
         if (cfg.referencePattern && spec.target === 'reference') addPattern(row, cell);
         if (spec.extra) addExtras(row, cell, spec.extra);
         row.select.addEventListener('change', function () {
@@ -626,26 +708,40 @@
           if (current === '__formula__') row.textarea.focus();
         });
         rows.push(row);
-        attach(row, spec.expression);
+        attach(row, row.switcher ? (row.langExpr[langKey(row)] || '') : spec.expression);
+        if (row.switcher) renderSwitch(row);
         return row;
       }
       // Every non-blank mapping, in table order.
       editor.rows = function () {
-        return rows.map(function (row) { return {target: row.name(), expression: expressionOf(row)}; })
+        return rows.reduce(function (all, row) { return all.concat(entriesOf(row)); }, [])
           .filter(function (entry) { return entry.expression.trim() !== ''; });
       };
       // What load() needs to rebuild the table: mapped rows plus named custom rows.
       editor.state = function () {
-        return rows.map(function (row) { return {target: row.name(), expression: expressionOf(row)}; })
-          .filter(function (entry, index) { return entry.expression.trim() !== '' || (rows[index].custom && entry.target !== ''); });
+        return rows.reduce(function (all, row) {
+          return all.concat(entriesOf(row).filter(function (entry, index) { return entry.expression.trim() !== '' || (index === 0 && row.custom && entry.target !== ''); }));
+        }, []);
       };
       editor.load = function (state) {
         options = cfg.options();
         optionByValue = Object.create(null);
         options.forEach(function (option) { optionByValue[option.value] = option; });
+        var shown = Object.create(null);
+        rows.forEach(function (row) { if (row.switcher) shown[row.fixedName] = row.lang; });
         tbody.replaceChildren();
         rows = [];
         var left = state.map(function (entry) { return {target: String(entry.target || ''), expression: String(entry.expression || '')}; });
+        // `field.<id_lang>` entries of a multilingual field belong to its row; an unknown language stays a visible custom row.
+        var perLanguage = Object.create(null);
+        if (cfg.languages) {
+          left = left.filter(function (entry) {
+            var match = /^([a-z_]+)\.(\d+)$/.exec(entry.target.trim());
+            if (!match || LANG_FIELDS.indexOf(match[1]) === -1 || !LANGUAGES.some(function (language) { return String(language.id) === match[2]; })) return true;
+            (perLanguage[match[1]] = perLanguage[match[1]] || {})[match[2]] = entry.expression;
+            return false;
+          });
+        }
         var lastGroup = '';
         (cfg.targets || []).forEach(function (target) {
           var index = left.findIndex(function (entry) { return entry.target.trim() === target[0]; });
@@ -658,7 +754,7 @@
             groupCell.textContent = lastGroup;
             tbody.insertRow().appendChild(groupCell);
           }
-          addRow({target: target[0], badge: target[1], description: target[2], extra: extra, expression: entry ? entry.expression : '', custom: false});
+          addRow({target: target[0], badge: target[1], description: target[2], extra: extra, expression: entry ? entry.expression : '', custom: false, langExpr: perLanguage[target[0]], lang: shown[target[0]]});
         });
         left.forEach(function (entry) { addRow({target: entry.target, expression: entry.expression, custom: true}); });
         while (rows.length < (cfg.minRows || 0)) addRow({target: '', expression: '', custom: true});
@@ -677,8 +773,9 @@
 
     var pEditor = mapEditor({
       container: document.getElementById('pi-product-map'), heading: 'PrestaShop field', targets: PRODUCT_TARGETS, referencePattern: true,
-      options: productOptions, inserts: productInserts, addLabel: '+ Add custom PrestaShop field', placeholder: 'Custom field name'
+      options: productOptions, inserts: productInserts, addLabel: '+ Add custom PrestaShop field', placeholder: 'Custom field name', languages: true
     });
+    if (languageField) languageField.addEventListener('change', function () { pEditor.refreshLanguages(); });
     var vfEditor = mapEditor({
       container: document.getElementById('pi-variant-field-map'), heading: 'Combination field', targets: VARIANT_TARGETS,
       options: variantOptions, inserts: variantInserts, placeholder: 'Combination field', variantRows: true
@@ -1021,6 +1118,29 @@
         cell.className = 'text-muted';
         cell.textContent = '—';
       } else cell.textContent = entry.value;
+      if (entry.languages) {
+        var list = document.createElement('ul');
+        list.className = 'pi-lang-values';
+        entry.languages.forEach(function (language) {
+          var item = document.createElement('li');
+          var label = document.createElement('strong');
+          label.textContent = language.name + ': ';
+          item.appendChild(label);
+          if (language.error) { item.className = 'pi-cell-error'; item.appendChild(document.createTextNode('Error: ' + language.error)); }
+          else if (language.value === null) item.appendChild(document.createTextNode('—'));
+          else item.appendChild(document.createTextNode(language.value));
+          if (language.fallback && !language.error) {
+            var badge = document.createElement('span');
+            badge.className = 'label label-default';
+            badge.textContent = 'copy';
+            badge.title = 'No own expression for this language: it gets the default language text.';
+            item.appendChild(document.createTextNode(' '));
+            item.appendChild(badge);
+          }
+          list.appendChild(item);
+        });
+        cell.appendChild(list);
+      }
       if (entry.note && !entry.error) {
         cell.classList.add('text-warning');
         cell.title = entry.note;

@@ -26,6 +26,12 @@ class ImportCatalog
         return ProductDiscountSetter::impactBase((float) $price, (new ProductDiscountSetter())->activeReduction($idProduct));
     }
 
+    /** @return int[] ids of the shop languages */
+    public function languageIds(): array
+    {
+        return array_map(static fn (array $language): int => (int) $language['id_lang'], \Language::getLanguages(false));
+    }
+
     public static function isDeleting(int $idProduct): bool
     {
         return isset(self::$deleting[$idProduct]);
